@@ -1,0 +1,40 @@
+# ============================================================
+# PhishGuard — Docker Compose
+#
+# Services:
+#   api         → The FastAPI server (your host process)
+#   sandbox-net → An isolated bridge network for ephemeral containers
+#
+# The sandbox containers are NOT defined here — they are created
+# dynamically by the Python Docker SDK in sandbox.py.
+# ============================================================
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    ports:
+      - "${PORT:-8000}:8000"
+    env_file: .env
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro  # SDK needs socket access
+    networks:
+      - backend
+    depends_on: []
+    restart: unless-stopped
+
+networks:
+  backend:
+    driver: bridge
+
+  # Isolated network for sandbox containers.
+  # Created here so the Python SDK can reference it by name.
+  phishguard-sandbox-net:
+    driver: bridge
+    internal: false           # containers CAN reach the internet
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "true"
+    # NOTE: the sandbox network deliberately has NO connection to
+    # the "backend" network, so containers cannot reach the API
+    # server or other internal services.

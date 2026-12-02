@@ -1,0 +1,29 @@
+# ============================================================
+# PhishGuard — Sandbox Container
+#
+# This image is ISOLATED from the host.  It runs Playwright
+# headless Chromium, visits a single URL, extracts data, and
+# prints a JSON blob to stdout.
+#
+# Build:
+#   docker build -t phishguard-sandbox:latest -f docker/Dockerfile.sandbox docker/
+# ============================================================
+FROM mcr.microsoft.com/playwright/python:v1.49.0-noble
+
+# Non-root user for defence-in-depth
+RUN useradd --create-home --shell /bin/false sandbox
+
+WORKDIR /home/sandbox
+
+# Install minimal Python deps inside the sandbox
+COPY sandbox_requirements.txt .
+RUN pip install --no-cache-dir -r sandbox_requirements.txt
+
+# Copy the entrypoint script
+COPY sandbox_entrypoint.py .
+
+# Drop privileges
+USER sandbox
+
+# No default CMD — always pass via docker run / orchestrator
+ENTRYPOINT ["python", "sandbox_entrypoint.py"]
