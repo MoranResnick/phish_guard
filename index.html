@@ -212,6 +212,17 @@
   }
   .flag-icon { flex-shrink: 0; font-size: 14px; margin-top: 1px; }
 
+  .result-screenshot {
+    margin-top: 12px; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 10px;
+  }
+  .result-screenshot-label {
+    font-size: 12px; color: var(--text-dim); margin-bottom: 6px;
+  }
+  .result-screenshot img {
+    width: 100%; border-radius: 10px; border: 1px solid var(--border);
+    display: block; max-height: 280px; object-fit: cover; object-position: top;
+  }
+
   /* ── Tip banner ── */
   .tip-banner {
     background: rgba(255,51,102,0.06); border: 1px solid rgba(255,51,102,0.2);
@@ -577,6 +588,13 @@ async function startScan() {
       const flags = buildFlags(data);
       const confPct = Math.round((data.confidence || 0) * 100);
 
+      const screenshotHtml = (data.dynamic && data.dynamic.screenshot_base64)
+        ? `<div class="result-screenshot">
+             <div class="result-screenshot-label">📸 צילום מסך מתוך ה־Sandbox המבודד:</div>
+             <img src="data:image/jpeg;base64,${data.dynamic.screenshot_base64}" alt="Sandbox screenshot" />
+           </div>`
+        : '';
+
       const card = document.createElement('div');
       card.className = 'result-card ' + meta.cls;
       card.innerHTML = `
@@ -589,6 +607,7 @@ async function startScan() {
         <div class="result-flags">
           ${flags.map(f => `<div class="flag"><span class="flag-icon">${f.icon}</span><span>${escapeHtml(f.text)}</span></div>`).join('')}
         </div>
+        ${screenshotHtml}
       `;
       resultsEl.appendChild(card);
 
