@@ -277,7 +277,9 @@
   <!-- Settings -->
   <div class="settings-card" id="settingsCard">
     <label for="apiBaseInput">כתובת שרת ה־Backend (FastAPI):</label>
-    <input class="settings-input" id="apiBaseInput" type="url" placeholder="http://localhost:8000" />
+    <input class="settings-input" id="apiBaseInput" type="url" placeholder="https://your-tunnel.trycloudflare.com" />
+    <label for="apiKeyInput">מפתח גישה לשרת (X-API-Key):</label>
+    <input class="settings-input" id="apiKeyInput" type="password" placeholder="הדבק את מפתח הגישה כאן" />
     <button class="btn btn-primary" style="padding:10px;font-size:14px;" onclick="saveSettings()">💾 שמור ובדוק חיבור</button>
   </div>
 
@@ -338,7 +340,31 @@ function getApiBase() {
   return 'http://localhost:8000';
 }
 
+function getApiKey() {
+  return (localStorage.getItem('phishguard_api_key') || '').trim();
+}
+
+(function applyQueryConfig() {
+  const params = new URLSearchParams(location.search);
+  let changed = false;
+  if (params.has('api')) {
+    localStorage.setItem('phishguard_api_base', params.get('api').trim().replace(/\/+$/, ''));
+    params.delete('api');
+    changed = true;
+  }
+  if (params.has('key')) {
+    localStorage.setItem('phishguard_api_key', params.get('key').trim());
+    params.delete('key');
+    changed = true;
+  }
+  if (changed) {
+    const cleanUrl = location.pathname + (params.toString() ? '?' + params.toString() : '');
+    history.replaceState(null, '', cleanUrl);
+  }
+})();
+
 document.getElementById('apiBaseInput').value = getApiBase() || location.origin;
+document.getElementById('apiKeyInput').value = getApiKey();
 
 function toggleSettings() {
   document.getElementById('settingsCard').classList.toggle('show');
@@ -346,7 +372,9 @@ function toggleSettings() {
 
 async function saveSettings() {
   const val = document.getElementById('apiBaseInput').value.trim().replace(/\/+$/, '');
+  const keyVal = document.getElementById('apiKeyInput').value.trim();
   localStorage.setItem('phishguard_api_base', val);
+  localStorage.setItem('phishguard_api_key', keyVal);
   document.getElementById('settingsCard').classList.remove('show');
   await checkHealth();
 }
@@ -368,6 +396,18 @@ async function checkHealth() {
 
 checkHealth();
 renderHistory();
+
+(function handleSharedUrl() {
+  const params = new URLSearchParams(location.search);
+  const shared = params.get('url') || params.get('text');
+  if (shared) {
+    document.getElementById('pasteArea').value = shared;
+    detectLinks(shared);
+    if ((shared.match(URL_REGEX) || []).length > 0) {
+      setTimeout(() => startScan(), 300);
+    }
+  }
+})();
 
 function clearAll() {
   const area = document.getElementById('pasteArea');
@@ -511,9 +551,13 @@ async function startScan() {
       document.getElementById('progressSub').textContent = `סורק (${i + 1}/${urls.length}): ${url}`;
       progBar.style.width = `${Math.round(((i + 0.5) / urls.length) * 100)}%`;
 
+      const headers = { 'Content-Type': 'application/json' };
+      const apiKey = getApiKey();
+      if (apiKey) headers['X-API-Key'] = apiKey;
+
       const res = await fetch(`${getApiBase()}/api/v1/analyze-url`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ url }),
       });
 
