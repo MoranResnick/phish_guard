@@ -99,18 +99,38 @@ def main() -> None:
 
             page.on("response", _on_response)
 
-            page.goto(target_url, wait_until="networkidle", timeout=30_000)
+            try:
+                page.goto(target_url, wait_until="domcontentloaded", timeout=20_000)
+                # Give client-side redirects / rendering a short window without hanging on analytics
+                try:
+                    page.wait_for_load_state("load", timeout=8_000)
+                except PlaywrightError:
+                    pass
+                page.wait_for_timeout(1_500)
+            except PlaywrightError as exc:
+                result["browser_error"] = str(exc)
 
-            result["final_url"] = page.url
-            result["redirect_chain"] = redirect_chain
-            result["page_title"] = page.title()
-            result["html_snippet"] = page.content()[:10_000]
-
-            # Screenshot to /tmp (the only writable path) as compressed JPEG
-            screenshot_path = "/tmp/screenshot.jpg"
-            screenshot_bytes = page.screenshot(path=screenshot_path, type="jpeg", quality=70, full_page=False)
-            result["screenshot_path"] = screenshot_path
-            result["screenshot_base64"] = base64.b64encode(screenshot_bytes).decode("ascii")
+            # Even if load timed out partway, extract data if navigation reached a real page
+            if page.url and page.url != "about:blank":
+                result["final_url"] = page.url
+                result["redirect_chain"] = redirect_chain
+                try:
+                    result["page_title"] = page.title()
+                except PlaywrightError:
+                    pass
+                try:
+                    result["html_snippet"] = page.content()[:10_000]
+                except PlaywrightError:
+                    pass
+                try:
+                    screenshot_path = "/tmp/screenshot.jpg"
+                    screenshot_bytes = page.screenshot(
+                        path=screenshot_path, type="jpeg", quality=70, full_page=False
+                    )
+                    result["screenshot_path"] = screenshot_path
+                    result["screenshot_base64"] = base64.b64encode(screenshot_bytes).decode("ascii")
+                except PlaywrightError:
+                    pass
 
             browser.close()
 

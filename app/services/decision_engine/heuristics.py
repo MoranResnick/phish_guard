@@ -299,12 +299,11 @@ def _check_ssl_validity(
         )
 
     domain_age = data.whois.domain_age_days if data.whois else None
-    is_young_or_unknown_domain = domain_age is None or domain_age < 90
-    if data.ssl.age_days is not None and data.ssl.age_days < 7 and is_young_or_unknown_domain:
+    if data.ssl.age_days is not None and data.ssl.age_days < 7 and domain_age is not None and domain_age < 90:
         flags.append(
             HeuristicFlag(
                 rule="ssl_too_new",
-                description=f"SSL certificate is only {data.ssl.age_days} day(s) old on a new/unverified domain.",
+                description=f"SSL certificate is only {data.ssl.age_days} day(s) old on a new domain.",
                 severity="medium",
                 matched_value=str(data.ssl.age_days),
             )

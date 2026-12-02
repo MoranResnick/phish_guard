@@ -138,6 +138,7 @@ def _parse_sandbox_payload(payload: dict[str, Any]) -> DynamicAnalysisResult:
 
     return DynamicAnalysisResult(
         sandbox_executed=True,
+        error=payload.get("browser_error"),
         final_url=payload.get("final_url"),
         redirect_chain=payload.get("redirect_chain", []),
         page_title=payload.get("page_title"),
