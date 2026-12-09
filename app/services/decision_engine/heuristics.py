@@ -16,13 +16,13 @@ import logging
 import re
 
 import Levenshtein
-import tldextract
 
 from app.models.schemas import (
     DynamicAnalysisResult,
     HeuristicFlag,
     Verdict,
 )
+from app.utils.url_utils import extract_domain_parts
 
 logger = logging.getLogger(__name__)
 
@@ -127,11 +127,12 @@ def _check_typosquatting(
     if not target_url:
         return
 
-    ext = tldextract.extract(target_url)
-    domain = ext.domain.lower()
+    parts = extract_domain_parts(target_url)
+    domain = (parts["domain"] or "").lower()
+    registered_domain = parts["registered_domain"] or domain
 
     for brand, legit_domains in _BRAND_DOMAINS.items():
-        legit_bare = [tldextract.extract(d).domain for d in legit_domains]
+        legit_bare = [extract_domain_parts(d)["domain"] or "" for d in legit_domains]
         if domain in legit_bare:
             continue  # exact match → legitimate
         for legit in legit_bare:
@@ -144,11 +145,11 @@ def _check_typosquatting(
                     HeuristicFlag(
                         rule="typosquatting",
                         description=(
-                            f"Domain '{ext.registered_domain}' is {dist} edit(s) "
+                            f"Domain '{registered_domain}' is {dist} edit(s) "
                             f"away from '{brand}' brand domain."
                         ),
                         severity="high",
-                        matched_value=ext.registered_domain,
+                        matched_value=registered_domain,
                     )
                 )
 
@@ -163,14 +164,16 @@ def _check_suspicious_tld_and_path(
     if not target_url:
         return
 
-    ext = tldextract.extract(target_url)
-    if ext.suffix.lower() in _SUSPICIOUS_TLDS:
+    parts = extract_domain_parts(target_url)
+    suffix = (parts["suffix"] or "").lower()
+    registered_domain = parts["registered_domain"] or (parts["domain"] or "")
+    if suffix in _SUSPICIOUS_TLDS:
         flags.append(
             HeuristicFlag(
                 rule="suspicious_tld",
-                description=f"Domain uses high-abuse TLD '.{ext.suffix}'.",
+                description=f"Domain uses high-abuse TLD '.{suffix}'.",
                 severity="low",
-                matched_value=ext.registered_domain,
+                matched_value=registered_domain,
             )
         )
 
