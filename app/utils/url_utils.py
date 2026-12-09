@@ -11,6 +11,8 @@ from urllib.parse import urlparse
 
 import tldextract
 
+_TLD_EXTRACTOR = tldextract.TLDExtract(cache_dir=None, suffix_list_urls=())
+
 
 # ── Dangerous schemes that must NEVER be visited ─────────────
 _BLOCKED_SCHEMES = frozenset({"javascript", "data", "file", "ftp", "gopher"})
@@ -85,7 +87,7 @@ def extract_domain_parts(url: str) -> dict[str, str | None]:
     Return ``{"subdomain", "domain", "suffix", "registered_domain"}``
     using the Public Suffix List via *tldextract*.
     """
-    ext = tldextract.extract(url)
+    ext = _TLD_EXTRACTOR(url)
     return {
         "subdomain": ext.subdomain or None,
         "domain": ext.domain,
