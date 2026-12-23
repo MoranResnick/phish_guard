@@ -60,3 +60,72 @@ class TestHeuristics:
         verdict, _, flags = evaluate(data, submitted_url="https://israelpost.co.il")
         assert verdict == Verdict.SAFE
         assert flags == []
+
+    def test_subdomain_spoofing_flagged(self):
+        data = DynamicAnalysisResult(
+            sandbox_executed=True,
+            final_url="https://israelpost.co.il.track-pkg.xyz/pay",
+            ssl=SSLInfo(is_valid=True, age_days=30),
+            whois=WHOISInfo(domain_age_days=200),
+        )
+        verdict, _, flags = evaluate(data, submitted_url="https://israelpost.co.il.track-pkg.xyz/pay")
+        assert verdict == Verdict.PHISHING
+        assert any(f.rule == "subdomain_spoofing" for f in flags)
+
+    def test_ip_address_host_flagged(self):
+        data = DynamicAnalysisResult(
+            sandbox_executed=True,
+            final_url="http://45.134.12.88/login",
+        )
+        verdict, _, flags = evaluate(data, submitted_url="http://45.134.12.88/login")
+        assert verdict == Verdict.PHISHING
+        rules = {f.rule for f in flags}
+        assert "ip_address_host" in rules
+        assert "insecure_http_sensitive" in rules
+
+    def test_punycode_homograph_flagged(self):
+        data = DynamicAnalysisResult(
+            sandbox_executed=True,
+            final_url="https://xn--pypal-4ve.com/signin",
+            ssl=SSLInfo(is_valid=True, age_days=30),
+            whois=WHOISInfo(domain_age_days=200),
+        )
+        verdict, _, flags = evaluate(data, submitted_url="https://xn--pypal-4ve.com/signin")
+        assert verdict == Verdict.PHISHING
+        assert any(f.rule == "punycode_homograph" for f in flags)
+
+    def test_dangerous_file_extension_flagged(self):
+        data = DynamicAnalysisResult(
+            sandbox_executed=True,
+            final_url="https://downloads.example.com/update.apk",
+            ssl=SSLInfo(is_valid=True, age_days=30),
+            whois=WHOISInfo(domain_age_days=200),
+        )
+        verdict, _, flags = evaluate(data, submitted_url="https://downloads.example.com/update.apk")
+        assert verdict == Verdict.PHISHING
+        assert any(f.rule == "dangerous_file_extension" for f in flags)
+
+    def test_non_standard_port_flagged(self):
+        data = DynamicAnalysisResult(
+            sandbox_executed=True,
+            final_url="https://example.com:8443/pay",
+            ssl=SSLInfo(is_valid=True, age_days=30),
+            whois=WHOISInfo(domain_age_days=500),
+        )
+        verdict, _, flags = evaluate(data, submitted_url="https://example.com:8443/pay")
+        assert verdict == Verdict.SUSPICIOUS
+        assert any(f.rule == "non_standard_port" for f in flags)
+
+    def test_trusted_self_url_returns_safe_100(self):
+        import asyncio
+        from app.services.orchestrator import _is_trusted_self_url, analyse_url
+
+        assert _is_trusted_self_url("https://moranresnick.github.io/phish_guard/") is True
+        assert _is_trusted_self_url("https://moranresnick.github.io/phish_guard/presentation.html") is True
+        assert _is_trusted_self_url("https://moranresnick.github.io/other_repo/") is False
+        assert _is_trusted_self_url("https://evil.com/?next=https://moranresnick.github.io/phish_guard/") is False
+
+        result = asyncio.run(analyse_url("https://moranresnick.github.io/phish_guard/"))
+        assert result.verdict == Verdict.SAFE
+        assert result.confidence == 1.0
+        assert result.threat_intel[0].provider == "phishguard_self"

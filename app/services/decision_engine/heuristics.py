@@ -330,9 +330,209 @@ def _check_excessive_redirects(
         )
 
 
+_DANGEROUS_EXTENSIONS = (
+    ".apk", ".exe", ".zip", ".rar", ".scr", ".msi", ".bat", ".ps1", ".dmg",
+)
+_SENSITIVE_HTTP_RE = re.compile(
+    r"(login|signin|sign-in|pay|verify|bank|update|password|account|auth)",
+    re.IGNORECASE,
+)
+
+
+def _check_subdomain_spoofing(
+    data: DynamicAnalysisResult,
+    flags: list[HeuristicFlag],
+    submitted_url: str | None = None,
+) -> None:
+    """Flag known brands or co.il/gov.il placed in the subdomain of an unrelated domain."""
+    target_url = data.final_url or submitted_url
+    if not target_url:
+        return
+
+    parts = extract_domain_parts(target_url)
+    subdomain = (parts["subdomain"] or "").lower()
+    if not subdomain:
+        return
+
+    domain = (parts["domain"] or "").lower()
+    registered_domain = parts["registered_domain"] or domain
+
+    if "co.il" in subdomain or "gov.il" in subdomain:
+        flags.append(
+            HeuristicFlag(
+                rule="subdomain_spoofing",
+                description=(
+                    f"Subdomain '{subdomain}' impersonates an official '.il' domain "
+                    f"on '{registered_domain}'."
+                ),
+                severity="high",
+                matched_value=subdomain,
+            )
+        )
+        return
+
+    for brand, legit_domains in _BRAND_DOMAINS.items():
+        if len(brand) < 4:
+            continue
+        legit_bare = [extract_domain_parts(d)["domain"] or "" for d in legit_domains]
+        if domain in legit_bare:
+            continue
+        if brand in subdomain:
+            flags.append(
+                HeuristicFlag(
+                    rule="subdomain_spoofing",
+                    description=(
+                        f"Subdomain '{subdomain}' references brand '{brand}' "
+                        f"on unrelated domain '{registered_domain}'."
+                    ),
+                    severity="high",
+                    matched_value=f"{subdomain}.{registered_domain}",
+                )
+            )
+            return
+
+
+def _check_ip_address_host(
+    data: DynamicAnalysisResult,
+    flags: list[HeuristicFlag],
+    submitted_url: str | None = None,
+) -> None:
+    """Flag URLs pointing directly to a raw IPv4/IPv6 address."""
+    import ipaddress
+    from urllib.parse import urlparse
+
+    target_url = data.final_url or submitted_url
+    if not target_url:
+        return
+
+    hostname = urlparse(target_url).hostname
+    if not hostname:
+        return
+
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        return
+
+    flags.append(
+        HeuristicFlag(
+            rule="ip_address_host",
+            description=f"URL uses a raw IP address ('{hostname}') instead of a domain name.",
+            severity="high",
+            matched_value=hostname,
+        )
+    )
+
+
+def _check_punycode_homograph(
+    data: DynamicAnalysisResult,
+    flags: list[HeuristicFlag],
+    submitted_url: str | None = None,
+) -> None:
+    """Flag IDN/Punycode hostnames (xn--...) commonly used in homograph attacks."""
+    from urllib.parse import urlparse
+
+    target_url = data.final_url or submitted_url
+    if not target_url:
+        return
+
+    hostname = (urlparse(target_url).hostname or "").lower()
+    if "xn--" in hostname:
+        flags.append(
+            HeuristicFlag(
+                rule="punycode_homograph",
+                description=(
+                    f"Hostname '{hostname}' uses Punycode (possible lookalike homograph attack)."
+                ),
+                severity="high",
+                matched_value=hostname,
+            )
+        )
+
+
+def _check_dangerous_file_extension(
+    data: DynamicAnalysisResult,
+    flags: list[HeuristicFlag],
+    submitted_url: str | None = None,
+) -> None:
+    """Flag links directly downloading executable or archive files."""
+    from urllib.parse import urlparse
+
+    target_url = data.final_url or submitted_url
+    if not target_url:
+        return
+
+    path = (urlparse(target_url).path or "").lower()
+    for ext in _DANGEROUS_EXTENSIONS:
+        if path.endswith(ext):
+            flags.append(
+                HeuristicFlag(
+                    rule="dangerous_file_extension",
+                    description=f"URL points directly to a potentially dangerous file ('{ext}').",
+                    severity="high",
+                    matched_value=ext,
+                )
+            )
+            return
+
+
+def _check_non_standard_port(
+    data: DynamicAnalysisResult,
+    flags: list[HeuristicFlag],
+    submitted_url: str | None = None,
+) -> None:
+    """Flag URLs using unusual ports instead of 80/443."""
+    from urllib.parse import urlparse
+
+    target_url = data.final_url or submitted_url
+    if not target_url:
+        return
+
+    port = urlparse(target_url).port
+    if port is not None and port not in (80, 443):
+        flags.append(
+            HeuristicFlag(
+                rule="non_standard_port",
+                description=f"URL uses a non-standard port (:{port}).",
+                severity="medium",
+                matched_value=str(port),
+            )
+        )
+
+
+def _check_insecure_http_sensitive(
+    data: DynamicAnalysisResult,
+    flags: list[HeuristicFlag],
+    submitted_url: str | None = None,
+) -> None:
+    """Flag unencrypted HTTP URLs that reference login/payment/account actions."""
+    from urllib.parse import urlparse
+
+    target_url = data.final_url or submitted_url
+    if not target_url:
+        return
+
+    parsed = urlparse(target_url)
+    if parsed.scheme.lower() == "http" and _SENSITIVE_HTTP_RE.search(target_url):
+        flags.append(
+            HeuristicFlag(
+                rule="insecure_http_sensitive",
+                description="URL uses unencrypted HTTP for a sensitive action (login/payment/verify).",
+                severity="medium",
+                matched_value=parsed.scheme,
+            )
+        )
+
+
 # ── Registry ──────────────────────────────────────────────────
 _ALL_CHECKS = [
     _check_unreachable_page,
+    _check_subdomain_spoofing,
+    _check_ip_address_host,
+    _check_punycode_homograph,
+    _check_dangerous_file_extension,
+    _check_non_standard_port,
+    _check_insecure_http_sensitive,
     _check_typosquatting,
     _check_suspicious_tld_and_path,
     _check_suspicious_keywords,

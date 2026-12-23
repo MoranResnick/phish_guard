@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from urllib.parse import urlparse
 
+from app.config import get_settings
 from app.models.schemas import (
     AnalysisPhase,
     AnalyzeURLResponse,
@@ -40,8 +42,42 @@ from app.services.decision_engine.heuristics import evaluate as run_heuristics
 logger = logging.getLogger(__name__)
 
 
+def _is_trusted_self_url(url: str) -> bool:
+    """Return True if *url* matches one of PhishGuard's own official app URLs."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    path = parsed.path or "/"
+
+    for trusted in get_settings().trusted_self_urls:
+        tp = urlparse(trusted)
+        t_host = (tp.hostname or "").lower()
+        t_path = (tp.path or "/").rstrip("/")
+        if parsed.scheme.lower() == tp.scheme.lower() and host == t_host:
+            if not t_path or path == t_path or path.startswith(t_path + "/"):
+                return True
+    return False
+
+
 async def analyse_url(url: str) -> AnalyzeURLResponse:
     """Full 3-phase analysis pipeline. Returns a complete response model."""
+
+    # Fast-path: PhishGuard's own official website/app URL
+    if _is_trusted_self_url(url):
+        logger.info("URL matches trusted PhishGuard self-URL: %s", url)
+        return AnalyzeURLResponse(
+            submitted_url=url,
+            verdict=Verdict.SAFE,
+            confidence=1.0,
+            decided_in_phase=AnalysisPhase.STATIC,
+            threat_intel=[
+                ThreatIntelResult(
+                    provider="phishguard_self",
+                    malicious=False,
+                    score=0.0,
+                    raw={"detail": "Verified official PhishGuard app URL."},
+                )
+            ],
+        )
 
     # ═══════════════════════════════════════════════════════════
     #  PHASE 1 — Static Threat Intelligence

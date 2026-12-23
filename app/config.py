@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     # ── Client API Security ───────────────────────────────────
     api_access_key: str = ""
     rate_limit_per_minute: int = 20
+    trusted_self_urls: list[str] = [
+        "https://moranresnick.github.io/phish_guard",
+    ]
 
     @field_validator(
         "virustotal_api_key",
