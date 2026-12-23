@@ -62,6 +62,7 @@
     background: var(--neon-yellow); animation: pulse 2s infinite;
   }
   .status-dot.online { background: var(--neon-green); box-shadow: 0 0 10px rgba(0,255,136,0.5); }
+  .status-dot.local { background: var(--neon-yellow); box-shadow: 0 0 10px rgba(255,170,0,0.5); animation: none; }
   .status-dot.offline { background: var(--neon-red); box-shadow: 0 0 10px rgba(255,51,102,0.5); }
   @keyframes pulse { 0%,100%{opacity:1}50%{opacity:.3} }
 
@@ -292,6 +293,9 @@
     <label for="apiKeyInput">מפתח גישה לשרת (X-API-Key):</label>
     <input class="settings-input" id="apiKeyInput" type="password" placeholder="הדבק את מפתח הגישה כאן" />
     <button class="btn btn-primary" style="padding:10px;font-size:14px;" onclick="saveSettings()">💾 שמור ובדוק חיבור</button>
+    <div style="margin-top:8px;font-size:12px;color:var(--text-dim);line-height:1.5;">
+      כאשר שרת ה־Backend אינו זמין, PhishGuard עובר אוטומטית למצב סריקה היוריסטית מקומית בדפדפן.
+    </div>
   </div>
 
   <!-- Input Section -->
@@ -390,18 +394,32 @@ async function saveSettings() {
   await checkHealth();
 }
 
+let backendOnline = null;
+
+async function fetchWithTimeout(resource, options = {}, timeoutMs = 3000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(resource, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function checkHealth() {
   const dot = document.getElementById('statusDot');
   try {
-    const res = await fetch(`${getApiBase()}/api/v1/health`, { method: 'GET' });
+    const res = await fetchWithTimeout(`${getApiBase()}/api/v1/health`, { method: 'GET' }, 2500);
     if (res.ok) {
+      backendOnline = true;
       dot.className = 'status-dot online';
       dot.title = 'מחובר לשרת PhishGuard';
       return true;
     }
   } catch {}
-  dot.className = 'status-dot offline';
-  dot.title = 'אין חיבור לשרת Backend';
+  backendOnline = false;
+  dot.className = 'status-dot local';
+  dot.title = 'מצב סריקה מקומי (שרת Backend אינו זמין — לחצו ⚙️ להגדרה)';
   return false;
 }
 
@@ -477,8 +495,222 @@ function phaseLabel(phase) {
     static_api_check: 'שלב 1: בדיקת מאגרי מודיעין (Static API)',
     dynamic_sandbox: 'שלב 2: ניתוח דינמי ב־Sandbox',
     heuristic_engine: 'שלב 3: מנוע החלטה היוריסטי',
+    local_browser_fallback: 'סריקה היוריסטית מקומית בדפדפן (ללא שרת Backend)',
   };
   return map[phase] || phase;
+}
+
+// ── Client-side heuristic fallback (mirrors app/services/decision_engine/heuristics.py) ──
+const LOCAL_BRAND_DOMAINS = {
+  paypal: ['paypal.com'],
+  apple: ['apple.com', 'icloud.com'],
+  google: ['google.com', 'gmail.com', 'accounts.google.com'],
+  microsoft: ['microsoft.com', 'live.com', 'outlook.com'],
+  amazon: ['amazon.com', 'aws.amazon.com'],
+  facebook: ['facebook.com', 'fb.com'],
+  netflix: ['netflix.com'],
+  binance: ['binance.com'],
+  coinbase: ['coinbase.com'],
+  chase: ['chase.com'],
+  wellsfargo: ['wellsfargo.com'],
+  bankofamerica: ['bankofamerica.com'],
+  gov: ['gov.il'],
+  leumi: ['leumi.co.il'],
+  hapoalim: ['bankhapoalim.co.il'],
+  discount: ['discountbank.co.il'],
+  mizrahi: ['mizrahi-tefahot.co.il'],
+  israelpost: ['israelpost.co.il'],
+  bit: ['bitpay.co.il'],
+  paybox: ['payboxapp.com'],
+};
+
+const LOCAL_SUSPICIOUS_TLDS = new Set([
+  'cc', 'xyz', 'tk', 'ml', 'ga', 'cf', 'top', 'click', 'icu', 'buzz', 'gq', 'work', 'link', 'rest', 'loan', 'vip',
+]);
+
+const LOCAL_SHORTENERS = new Set([
+  'bit.ly', 'tinyurl.com', 't.co', 'is.gd', 'cutt.ly', 'ow.ly', 'rb.gy', 'goo.gl', 'shorturl.at',
+]);
+
+const LOCAL_DECEPTIVE_PATH_RE = /(co\.ill?|gov\.il|com\.|paypal|appleid|verify|secure-login|update-payment|confirm-identity|israelpost|leumi|hapoalim)/i;
+
+const LOCAL_MESSAGE_SCAM_RE = [
+  {
+    re: /(ננעל|הושעה|יחסם|ייחסם|פעילות חריגה|אימות דחוף|עדכון פרטי|לחץ כאן|מיידי|תוך \d+ שעות|suspended|locked|unusual activity|verify your account|immediate action|within \d+ hours)/i,
+    severity: 'medium',
+    desc: 'טקסט ההודעה כולל ניסוחי דחיפות או איום בחסימת חשבון.',
+  },
+  {
+    re: /(דואר ישראל|חבילה|משלוח|מכס|תשלום סמלי|כתובת חסרה|usps|dhl|fedex|ups|parcel|redelivery|customs fee)/i,
+    severity: 'medium',
+    desc: 'ההודעה מזכירה משלוח/חבילה ותשלום — דפוס נפוץ בהונאות SMS.',
+  },
+  {
+    re: /(קוד אימות|קוד חד פעמי|otp|passcode|pin|שלחו את הקוד|הזינו את הקוד)/i,
+    severity: 'high',
+    desc: 'ההודעה מבקשת קוד אימות / סיסמה חד־פעמית — סימן מובהק להונאה.',
+  },
+];
+
+const LOCAL_TWO_PART_TLDS = new Set(['co.il', 'gov.il', 'org.il', 'ac.il', 'co.uk', 'org.uk', 'com.au', 'co.nz', 'co.za']);
+
+function levenshtein(a, b) {
+  const m = a.length, n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      dp[i][j] = a[i - 1] === b[j - 1]
+        ? dp[i - 1][j - 1]
+        : 1 + Math.min(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1]);
+    }
+  }
+  return dp[m][n];
+}
+
+function getRegisteredDomain(hostname) {
+  const parts = hostname.toLowerCase().split('.').filter(Boolean);
+  if (parts.length <= 2) return hostname.toLowerCase();
+  const tail2 = parts.slice(-2).join('.');
+  if (LOCAL_TWO_PART_TLDS.has(tail2) && parts.length >= 3) {
+    return parts.slice(-3).join('.');
+  }
+  return tail2;
+}
+
+function getBareLabel(registeredDomain) {
+  return registeredDomain.split('.')[0] || '';
+}
+
+function analyzeUrlLocally(rawUrl, fullMessage = '') {
+  const flags = [];
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return {
+      submitted_url: rawUrl,
+      verdict: 'suspicious',
+      confidence: 0.6,
+      decided_in_phase: 'local_browser_fallback',
+      threat_intel: [],
+      heuristic_flags: [{ rule: 'invalid_url', description: 'לא ניתן לפענח את מבנה הקישור ככתובת אינטרנט תקינה.', severity: 'medium' }],
+    };
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  const registered = getRegisteredDomain(hostname);
+  const bare = getBareLabel(registered);
+  const normalizedBare = bare.replace(/0/g, 'o').replace(/1/g, 'l').replace(/3/g, 'e').replace(/5/g, 's');
+  const hostParts = hostname.split('.');
+  const tld = hostParts[hostParts.length - 1] || '';
+  const pathAndQuery = (parsed.pathname + parsed.search).toLowerCase();
+
+  // 1. Direct IP address
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(hostname)) {
+    flags.push({ rule: 'ip_host', description: `הקישור מפנה לכתובת IP ישירה (${hostname}) במקום לדומיין רשמי.`, severity: 'high' });
+  }
+
+  // 2. Punycode / IDN homoglyph attack
+  if (hostname.includes('xn--')) {
+    flags.push({ rule: 'punycode', description: 'הדומיין משתמש בתווים בינלאומיים מקודדים (punycode) שעלולים להתחזות לדומיין מוכר.', severity: 'high' });
+  }
+
+  // 3. Insecure HTTP
+  if (parsed.protocol === 'http:') {
+    flags.push({ rule: 'no_https', description: 'הקישור אינו מוצפן (http:// במקום https://).', severity: 'low' });
+  }
+
+  // 4. URL shortener
+  if (LOCAL_SHORTENERS.has(registered) || LOCAL_SHORTENERS.has(hostname)) {
+    flags.push({ rule: 'url_shortener', description: `הקישור מקוצר דרך ${registered} ומסתיר את היעד האמיתי.`, severity: 'medium' });
+  }
+
+  // 5. Suspicious TLD
+  if (LOCAL_SUSPICIOUS_TLDS.has(tld)) {
+    flags.push({ rule: 'suspicious_tld', description: `סיומת דומיין נפוצה בקמפיינים של פישינג (.${tld}).`, severity: 'medium' });
+  }
+
+  // 6. Excessive subdomains
+  if (hostParts.length >= 4 && !LOCAL_TWO_PART_TLDS.has(hostParts.slice(-2).join('.'))) {
+    flags.push({ rule: 'deep_subdomains', description: `מספר חריג של תתי־דומיינים (${hostParts.length} רמות) שעשוי להסתיר את הדומיין האמיתי.`, severity: 'medium' });
+  }
+
+  // 7. Brand impersonation / typosquatting
+  let brandFlagged = false;
+  for (const [brand, legitDomains] of Object.entries(LOCAL_BRAND_DOMAINS)) {
+    if (legitDomains.some(d => hostname === d || hostname.endsWith('.' + d))) {
+      continue; // Exact legitimate domain
+    }
+    const legitBares = legitDomains.map(d => getBareLabel(getRegisteredDomain(d))).filter(b => b.length >= 4);
+
+    if (brand.length >= 4 && (hostname.includes(brand) || normalizedBare.includes(brand))) {
+      flags.push({ rule: 'brand_impersonation', description: `חשד להתחזות למותג "${brand}" — הדומיין האמיתי הוא ${registered}.`, severity: 'high' });
+      brandFlagged = true;
+      break;
+    }
+
+    for (const lb of legitBares) {
+      const dist = Math.min(levenshtein(bare, lb), levenshtein(normalizedBare, lb));
+      if (dist <= 1 && bare.length >= 4) {
+        flags.push({ rule: 'typosquatting', description: `דומיין דומה באופן חשוד (typosquatting) ל־${legitDomains[0]} (${registered}).`, severity: 'critical' });
+        brandFlagged = true;
+        break;
+      }
+      // Token-level check for hyphenated lookalikes (e.g. paypa1-security.xyz)
+      const tokens = bare.split('-').filter(t => t.length >= 4);
+      if (tokens.some(t => levenshtein(t.replace(/0/g, 'o').replace(/1/g, 'l'), lb) <= 1)) {
+        flags.push({ rule: 'typosquatting_token', description: `הדומיין ${registered} כולל וריאציה דומה ל־${legitDomains[0]}.`, severity: 'high' });
+        brandFlagged = true;
+        break;
+      }
+    }
+    if (brandFlagged) break;
+  }
+
+  // 8. Deceptive path or query
+  if (!brandFlagged && LOCAL_DECEPTIVE_PATH_RE.test(pathAndQuery)) {
+    flags.push({ rule: 'deceptive_path', description: 'נתיב הקישור כולל מילות מפתח או סיומות החשודות בהתחזות לאתרי שירות/בנק.', severity: 'medium' });
+  }
+
+  // 9. Message context signals (only if user pasted surrounding message text)
+  if (fullMessage && fullMessage.trim() !== rawUrl.trim()) {
+    for (const rule of LOCAL_MESSAGE_SCAM_RE) {
+      if (rule.re.test(fullMessage)) {
+        flags.push({ rule: 'message_pattern', description: rule.desc, severity: rule.severity });
+      }
+    }
+  }
+
+  // Aggregate score (matches heuristics.py weights)
+  const weights = { low: 1, medium: 3, high: 6, critical: 10 };
+  const total = flags.reduce((sum, f) => sum + (weights[f.severity] || 0), 0);
+
+  let verdict = 'safe';
+  let confidence = 0.72;
+  if (total >= 5) {
+    verdict = 'phishing';
+    confidence = Math.min(0.6 + total * 0.04, 0.96);
+  } else if (total > 0) {
+    verdict = 'suspicious';
+    confidence = Math.min(0.4 + total * 0.08, 0.75);
+  } else {
+    flags.push({
+      rule: 'local_only_notice',
+      description: 'לא נמצאו סימנים חשודים בבדיקה המקומית. לאימות עומק (VirusTotal / URLScan / Sandbox) חברו שרת Backend בהגדרות ⚙️.',
+      severity: 'low',
+    });
+  }
+
+  return {
+    submitted_url: rawUrl,
+    verdict,
+    confidence: Number(confidence.toFixed(2)),
+    decided_in_phase: 'local_browser_fallback',
+    threat_intel: [],
+    heuristic_flags: flags,
+  };
 }
 
 function verdictMeta(verdict) {
@@ -520,7 +752,7 @@ function buildFlags(data) {
 
   if (Array.isArray(data.heuristic_flags)) {
     for (const f of data.heuristic_flags) {
-      flags.push({ icon: '⚠️', text: f.description });
+      flags.push({ icon: f.rule === 'local_only_notice' ? 'ℹ️' : '⚠️', text: f.description });
     }
   }
 
@@ -554,6 +786,7 @@ async function startScan() {
 
   let hasPhishing = false;
   let hasSuspicious = false;
+  let usedLocalFallback = false;
   let completed = 0;
 
   try {
@@ -566,18 +799,30 @@ async function startScan() {
       const apiKey = getApiKey();
       if (apiKey) headers['X-API-Key'] = apiKey;
 
-      const res = await fetch(`${getApiBase()}/api/v1/analyze-url`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ url }),
-      });
+      let data;
+      try {
+        const res = await fetchWithTimeout(`${getApiBase()}/api/v1/analyze-url`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ url }),
+        }, 4500);
 
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || `שגיאת שרת (${res.status})`);
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          const httpErr = new Error(err.detail || `שגיאת שרת (${res.status})`);
+          httpErr.isHttpError = true;
+          throw httpErr;
+        }
+        data = await res.json();
+      } catch (networkErr) {
+        if (networkErr && networkErr.isHttpError) {
+          throw networkErr;
+        }
+        // Backend unreachable (e.g. GitHub Pages without live FastAPI server) → fall back locally
+        usedLocalFallback = true;
+        data = analyzeUrlLocally(url, text);
       }
 
-      const data = await res.json();
       completed++;
       progBar.style.width = `${Math.round((completed / urls.length) * 100)}%`;
 
@@ -633,7 +878,9 @@ async function startScan() {
       tip.className = 'tip-banner all-safe show';
       document.getElementById('tipIcon').textContent = '👍';
       document.getElementById('tipText').textContent = 'הקישורים נראים בטוחים';
-      document.getElementById('tipSub').textContent = 'לא זוהו איומים במאגרי המודיעין.';
+      document.getElementById('tipSub').textContent = usedLocalFallback
+        ? 'לא זוהו סימני פישינג בבדיקה המקומית בדפדפן. לאימות מלא מול VirusTotal ו־Sandbox חברו שרת ב־⚙️.'
+        : 'לא זוהו איומים במאגרי המודיעין.';
     }
   } catch (err) {
     tip.className = 'tip-banner warn show';
