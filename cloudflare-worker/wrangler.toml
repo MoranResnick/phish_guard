@@ -1,0 +1,11 @@
+name = "phishguard-api"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# Optional: configure secrets via `wrangler secret put <NAME>` or in the Cloudflare Dashboard:
+#   API_ACCESS_KEY
+#   VIRUSTOTAL_API_KEY
+#   GOOGLE_SAFE_BROWSING_API_KEY
+#   URLSCAN_API_KEY
+#   CLOUDFLARE_ACCOUNT_ID
+#   CLOUDFLARE_API_TOKEN
