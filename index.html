@@ -6,6 +6,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#0a0e1a">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="manifest" href="manifest.json">
 <title>PhishGuard</title>
 <style>
@@ -48,7 +50,11 @@
     position: sticky; top: 0; z-index: 10;
   }
   .logo { display: flex; align-items: center; gap: 10px; }
-  .logo-icon { font-size: 28px; }
+  .logo-icon {
+    width: 40px; height: 40px; border-radius: 10px;
+    object-fit: cover; display: block;
+    box-shadow: 0 0 12px rgba(0,212,255,0.25);
+  }
   .logo-text { font-size: 22px; font-weight: 800; color: var(--neon-blue); }
   .logo-sub { font-size: 11px; color: var(--text-dim); margin-top: -2px; }
   .header-right { display: flex; align-items: center; gap: 12px; }
@@ -273,7 +279,7 @@
 
 <header>
   <div class="logo">
-    <span class="logo-icon">🛡️</span>
+    <img class="logo-icon" src="icon-192.png" alt="PhishGuard Logo" />
     <div>
       <div class="logo-text">PhishGuard</div>
       <div class="logo-sub">סורק איומים בזמן אמת</div>
