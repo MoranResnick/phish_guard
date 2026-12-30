@@ -372,6 +372,7 @@ async function checkVirusTotal(targetUrl, apiKey) {
         provider: "virustotal",
         malicious: (stats.malicious || 0) >= 2,
         score: Number(score.toFixed(4)),
+        raw: { last_analysis_stats: stats },
         error: null,
       },
     };
@@ -486,6 +487,7 @@ async function checkUrlScan(targetUrl, apiKey) {
         provider: "urlscan",
         malicious: Boolean(overall.malicious),
         score: Number(score.toFixed(4)),
+        raw: { verdicts: resultData.verdicts || {} },
         error: null,
       },
       screenshotUrl,
