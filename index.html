@@ -212,6 +212,30 @@
   }
 
   .result-flags { display: flex; flex-direction: column; gap: 6px; }
+  .reasons-box {
+    background: rgba(255,255,255,0.03);
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 12px;
+    padding: 12px 14px;
+    margin-bottom: 12px;
+  }
+  .reasons-box.phishing {
+    background: rgba(255,51,102,0.08);
+    border-color: rgba(255,51,102,0.3);
+  }
+  .reasons-box.suspicious {
+    background: rgba(255,170,0,0.08);
+    border-color: rgba(255,170,0,0.3);
+  }
+  .reasons-title {
+    font-size: 14px; font-weight: 700; margin-bottom: 8px;
+    color: var(--text);
+  }
+  .reason-item {
+    display: flex; align-items: flex-start; gap: 8px;
+    font-size: 13.5px; color: var(--text); line-height: 1.5;
+    padding: 4px 0;
+  }
   .flag {
     display: flex; align-items: flex-start; gap: 8px;
     font-size: 13px; color: var(--text-dim); padding: 6px 0;
@@ -358,7 +382,7 @@ function getApiBase() {
   if (location.protocol.startsWith('http') && !location.hostname.endsWith('github.io')) {
     return '';
   }
-  return 'http://localhost:8000';
+  return 'https://phishguard-api.resnickmo.workers.dev';
 }
 
 function getApiKey() {
@@ -726,43 +750,106 @@ function verdictMeta(verdict) {
   return { label: '⚠️ חשוד', cls: 'suspicious', icon: '⚠️' };
 }
 
+function formatHeuristicReason(f) {
+  const desc = f && f.description ? String(f.description) : '';
+  // If already in Hebrew, return as-is
+  if (/[\u0590-\u05FF]/.test(desc)) return desc;
+
+  const val = f && f.matched_value ? String(f.matched_value) : '';
+  const hebrewMap = {
+    page_unreachable: 'האתר לא נטען בסביבה המבודדת (שגיאת רשת/DNS) ולכן לא ניתן לאמת שהוא בטוח.',
+    sandbox_unavailable: 'שירות הסריקה המבודד (Sandbox) לא היה זמין בזמן הבדיקה — מומלץ להיזהר.',
+    typosquatting: `שם הדומיין (${val}) דומה באופן חשוד למותג מוכר (Typosquatting).`,
+    subdomain_spoofing: `תת־הדומיין (${val}) מתחזה לאתר רשמי או למותג מוכר.`,
+    ip_address_host: `הקישור מפנה לכתובת IP ישירה (${val}) במקום לשם דומיין רגיל.`,
+    punycode_homograph: `שם הדומיין (${val}) משתמש בתווי Punycode שעלולים להטעות.`,
+    dangerous_file_extension: `הקישור מוביל ישירות להורדת קובץ מסוכן (${val}).`,
+    non_standard_port: `הקישור משתמש בפורט חריג (:${val}) במקום 80/443.`,
+    insecure_http_sensitive: 'הקישור משתמש בחיבור HTTP לא מוצפן עבור דף רגיש (התחברות/תשלום).',
+    suspicious_tld: `הדומיין משתמש בסיומת (${val}) שנפוצה בקמפיינים של פישינג.`,
+    deceptive_path: `נתיב הקישור מכיל מילת הטעיה חשודה (${val}).`,
+    new_domain: `הדומיין נרשם לאחרונה בלבד (לפני ${val} ימים).`,
+    young_domain: `הדומיין צעיר יחסית (${val} ימים בלבד).`,
+    ssl_org_mismatch: `תוכן הדף מזכיר מותג מוכר שאינו תואם לארגון בתעודת ה־SSL (${val}).`,
+    ssl_invalid: 'תעודת האבטחה (SSL) אינה תקינה או שפג תוקפה.',
+    ssl_too_new: `תעודת ה־SSL חדשה מאוד (${val} ימים) על דומיין חדש.`,
+    excessive_redirects: 'הקישור ביצע שרשרת ארוכה של הפניות בדרך ליעד.',
+    suspicious_keyword: `נמצא ניסוח חשוד בדף (${val}).`,
+  };
+  return hebrewMap[f && f.rule] || desc || 'זוהה סימן סיכון בקישור.';
+}
+
+function formatVirusTotalDetail(ti) {
+  const stats = ti && ti.raw && ti.raw.last_analysis_stats;
+  if (stats && typeof stats === 'object') {
+    const mal = Number(stats.malicious || 0);
+    const susp = Number(stats.suspicious || 0);
+    const harmless = Number(stats.harmless || 0);
+    const undetected = Number(stats.undetected || 0);
+    const total = mal + susp + harmless + undetected;
+    const bad = mal + susp;
+    if (total > 0) {
+      return { bad, total, mal, susp };
+    }
+  }
+  return null;
+}
+
 function buildFlags(data) {
-  const flags = [];
+  const reasons = [];
+  const details = [];
 
   if (Array.isArray(data.threat_intel)) {
     for (const ti of data.threat_intel) {
       if (ti.error === 'API key not configured.') continue;
+      if (ti.provider === 'phishguard_self' && ti.malicious === false) {
+        details.push({ icon: '🛡️', text: 'קישור רשמי מאומת של PhishGuard' });
+        continue;
+      }
+
+      const vtStats = ti.provider === 'virustotal' ? formatVirusTotalDetail(ti) : null;
+
       if (ti.malicious === true) {
-        flags.push({ icon: '🚨', text: `${ti.provider}: זוהה כזדוני (ציון ${Math.round((ti.score || 0) * 100)}%)` });
+        const vtText = vtStats
+          ? `VirusTotal: ${vtStats.bad} מתוך ${vtStats.total} סורקי אבטחה סימנו את הקישור כזדוני/חשוד`
+          : `${ti.provider}: זוהה כזדוני במאגר המודיעין (ציון ${Math.round((ti.score || 0) * 100)}%)`;
+        reasons.push({ icon: '🚨', text: vtText });
       } else if (ti.malicious === false) {
-        flags.push({ icon: '✅', text: `${ti.provider}: נקי` });
+        const cleanText = vtStats
+          ? `VirusTotal: נקי (${vtStats.bad}/${vtStats.total} סורקים)`
+          : `${ti.provider}: נקי`;
+        details.push({ icon: '✅', text: cleanText });
       } else if (ti.error) {
-        flags.push({ icon: '⚠️', text: `${ti.provider}: ${ti.error}` });
+        details.push({ icon: '⚠️', text: `${ti.provider}: ${ti.error}` });
       } else {
-        flags.push({ icon: 'ℹ️', text: `${ti.provider}: לא נמצא מידע קודם במאגר` });
+        details.push({ icon: 'ℹ️', text: `${ti.provider}: לא נמצא מידע קודם במאגר` });
       }
     }
   }
 
   if (data.dynamic) {
     if (data.dynamic.final_url && data.dynamic.final_url !== data.submitted_url) {
-      flags.push({ icon: '🔄', text: `יעד סופי לאחר הפניה: ${data.dynamic.final_url}` });
+      details.push({ icon: '🔄', text: `יעד סופי לאחר הפניה: ${data.dynamic.final_url}` });
     }
     if (data.dynamic.whois && data.dynamic.whois.domain_age_days != null) {
-      flags.push({ icon: '📅', text: `גיל הדומיין: ${data.dynamic.whois.domain_age_days} ימים` });
+      details.push({ icon: '📅', text: `גיל הדומיין: ${data.dynamic.whois.domain_age_days} ימים` });
     }
     if (data.dynamic.ssl && data.dynamic.ssl.organization) {
-      flags.push({ icon: '🔒', text: `תעודת SSL: ${data.dynamic.ssl.organization}` });
+      details.push({ icon: '🔒', text: `תעודת SSL: ${data.dynamic.ssl.organization}` });
     }
   }
 
   if (Array.isArray(data.heuristic_flags)) {
     for (const f of data.heuristic_flags) {
-      flags.push({ icon: f.rule === 'local_only_notice' ? 'ℹ️' : '⚠️', text: f.description });
+      if (f.rule === 'local_only_notice') {
+        details.push({ icon: 'ℹ️', text: f.description });
+      } else {
+        reasons.push({ icon: '⚠️', text: formatHeuristicReason(f) });
+      }
     }
   }
 
-  return flags;
+  return { reasons, details };
 }
 
 async function startScan() {
@@ -837,8 +924,23 @@ async function startScan() {
       if (meta.cls === 'phishing') hasPhishing = true;
       if (meta.cls === 'suspicious') hasSuspicious = true;
 
-      const flags = buildFlags(data);
+      const { reasons, details } = buildFlags(data);
       const confPct = Math.round((data.confidence || 0) * 100);
+
+      let reasonsBoxHtml = '';
+      if (meta.cls === 'phishing' || meta.cls === 'suspicious') {
+        const reasonList = reasons.length > 0
+          ? reasons
+          : [{ icon: '⚠️', text: 'לא ניתן היה לאמת שהאתר בטוח (הקישור לא נטען או חסר מידע במאגרים).' }];
+        const boxTitle = meta.cls === 'phishing'
+          ? '🔍 למה הקישור מסוכן (פישינג):'
+          : '🔍 למה הקישור סומן כחשוד:';
+        reasonsBoxHtml = `
+          <div class="reasons-box ${meta.cls}">
+            <div class="reasons-title">${boxTitle}</div>
+            ${reasonList.map(r => `<div class="reason-item"><span class="flag-icon">${r.icon}</span><span>${escapeHtml(r.text)}</span></div>`).join('')}
+          </div>`;
+      }
 
       const rawShot = data.dynamic && data.dynamic.screenshot_base64;
       const shotMime = rawShot && rawShot.startsWith('iVBOR') ? 'image/png' : 'image/jpeg';
@@ -858,8 +960,9 @@ async function startScan() {
         </div>
         <div class="result-phase">${escapeHtml(phaseLabel(data.decided_in_phase))}</div>
         <div class="result-url">${escapeHtml(data.submitted_url)}</div>
+        ${reasonsBoxHtml}
         <div class="result-flags">
-          ${flags.map(f => `<div class="flag"><span class="flag-icon">${f.icon}</span><span>${escapeHtml(f.text)}</span></div>`).join('')}
+          ${details.map(f => `<div class="flag"><span class="flag-icon">${f.icon}</span><span>${escapeHtml(f.text)}</span></div>`).join('')}
         </div>
         ${screenshotHtml}
       `;

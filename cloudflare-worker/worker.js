@@ -63,6 +63,16 @@ const TWO_PART_TLDS = new Set([
 
 const DECEPTIVE_PATH_RE = /(co\.ill?|gov\.il|com\.|paypal|appleid|verify|secure-login|update-payment|confirm-identity|israelpost|leumi|hapoalim)/i;
 
+const TRUSTED_SELF_URLS = [
+  "https://moranresnick.github.io/phish_guard",
+];
+
+const DANGEROUS_EXTENSIONS = [
+  ".apk", ".exe", ".zip", ".rar", ".scr", ".msi", ".bat", ".ps1", ".dmg",
+];
+
+const SENSITIVE_HTTP_RE = /(login|signin|sign-in|pay|verify|bank|update|password|account|auth)/i;
+
 const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024; // 2 MB cap to keep JSON responses fast
 
 export default {
@@ -184,8 +194,54 @@ function isBlockedHost(host) {
   return false;
 }
 
+function isTrustedSelfUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname || "/";
+
+  for (const trusted of TRUSTED_SELF_URLS) {
+    const tp = new URL(trusted);
+    const tHost = tp.hostname.toLowerCase();
+    const tPath = (tp.pathname || "/").replace(/\/+$/, "");
+    if (parsed.protocol === tp.protocol && host === tHost) {
+      if (!tPath || path === tPath || path.startsWith(tPath + "/")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // ── Main 3-phase pipeline ───────────────────────────────────────────────────
 async function analyseUrl(targetUrl, env) {
+  // Fast-path: PhishGuard's own official website/app URL
+  if (isTrustedSelfUrl(targetUrl)) {
+    return {
+      request_id: crypto.randomUUID(),
+      submitted_url: targetUrl,
+      verdict: "Safe",
+      confidence: 1.0,
+      decided_in_phase: "static_api_check",
+      threat_intel: [
+        {
+          provider: "phishguard_self",
+          malicious: false,
+          score: 0.0,
+          raw: { detail: "Verified official PhishGuard app URL." },
+          error: null,
+        },
+      ],
+      dynamic: null,
+      heuristic_flags: [],
+      analysed_at: new Date().toISOString(),
+    };
+  }
+
   // Phase 1: Static Threat Intelligence (parallel, fail-open per provider)
   const [vtResult, gsbResult, urlscanResult] = await Promise.all([
     checkVirusTotal(targetUrl, env.VIRUSTOTAL_API_KEY),
@@ -316,6 +372,7 @@ async function checkVirusTotal(targetUrl, apiKey) {
         provider: "virustotal",
         malicious: (stats.malicious || 0) >= 2,
         score: Number(score.toFixed(4)),
+        raw: { last_analysis_stats: stats },
         error: null,
       },
     };
@@ -430,6 +487,7 @@ async function checkUrlScan(targetUrl, apiKey) {
         provider: "urlscan",
         malicious: Boolean(overall.malicious),
         score: Number(score.toFixed(4)),
+        raw: { verdicts: resultData.verdicts || {} },
         error: null,
       },
       screenshotUrl,
@@ -518,10 +576,48 @@ function runUrlHeuristics(rawUrl) {
   }
 
   if (parsed.protocol === "http:") {
+    if (SENSITIVE_HTTP_RE.test(rawUrl)) {
+      flags.push({
+        rule: "insecure_http_sensitive",
+        description: "הקישור משתמש ב־HTTP לא מוצפן עבור פעולה רגישה (התחברות/תשלום/אימות).",
+        severity: "medium",
+      });
+    } else {
+      flags.push({
+        rule: "no_https",
+        description: "הקישור אינו מוצפן (http:// במקום https://).",
+        severity: "low",
+      });
+    }
+  }
+
+  if (parsed.port && parsed.port !== "80" && parsed.port !== "443") {
     flags.push({
-      rule: "no_https",
-      description: "הקישור אינו מוצפן (http:// במקום https://).",
-      severity: "low",
+      rule: "non_standard_port",
+      description: `הקישור משתמש בפורט חריג (:${parsed.port}) במקום 80/443.`,
+      severity: "medium",
+    });
+  }
+
+  const lowerPath = (parsed.pathname || "").toLowerCase();
+  const matchedExt = DANGEROUS_EXTENSIONS.find((ext) => lowerPath.endsWith(ext));
+  if (matchedExt) {
+    flags.push({
+      rule: "dangerous_file_extension",
+      description: `הקישור מוביל ישירות להורדת קובץ שעלול להיות מסוכן (${matchedExt}).`,
+      severity: "high",
+    });
+  }
+
+  const subdomain =
+    hostname.length > registered.length
+      ? hostname.slice(0, hostname.length - registered.length - 1)
+      : "";
+  if (subdomain && (subdomain.includes("co.il") || subdomain.includes("gov.il"))) {
+    flags.push({
+      rule: "subdomain_spoofing",
+      description: `תת־הדומיין "${subdomain}" מתחזה לכתובת רשמית (.il) על דומיין זר (${registered}).`,
+      severity: "high",
     });
   }
 
