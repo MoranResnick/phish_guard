@@ -376,13 +376,29 @@ https://example.com"></textarea>
 const URL_REGEX = /https?:\/\/[^\s<>"')\]،,]+/gi;
 let scanHistory = JSON.parse(localStorage.getItem('phishguard_history') || '[]');
 
+const DEFAULT_WORKER_URL = 'https://phishguard-api.resnickmo.workers.dev';
+
 function getApiBase() {
   const saved = localStorage.getItem('phishguard_api_base');
-  if (saved !== null) return saved.replace(/\/+$/, '');
+  if (saved !== null) {
+    const clean = saved.trim().replace(/\/+$/, '');
+    const isGithubPages = location.hostname.endsWith('github.io');
+    const isStaleTunnel = /\.trycloudflare\.com$/i.test((() => {
+      try { return new URL(clean).hostname; } catch { return ''; }
+    })());
+    const isDeadLocalhost = isGithubPages && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(clean);
+    if (clean && !isStaleTunnel && !isDeadLocalhost) {
+      return clean;
+    }
+    if (isStaleTunnel || isDeadLocalhost) {
+      localStorage.setItem('phishguard_api_base', DEFAULT_WORKER_URL);
+      return DEFAULT_WORKER_URL;
+    }
+  }
   if (location.protocol.startsWith('http') && !location.hostname.endsWith('github.io')) {
     return '';
   }
-  return 'https://phishguard-api.resnickmo.workers.dev';
+  return DEFAULT_WORKER_URL;
 }
 
 function getApiKey() {
@@ -839,6 +855,10 @@ function buildFlags(data) {
     }
   }
 
+  if (data.cached) {
+    details.push({ icon: '⚡', text: 'תוצאה מהירה מתוך מטמון (Cache) — נסרקה לאחרונה' });
+  }
+
   if (Array.isArray(data.heuristic_flags)) {
     for (const f of data.heuristic_flags) {
       if (f.rule === 'local_only_notice') {
@@ -898,13 +918,14 @@ async function startScan() {
         const res = await fetchWithTimeout(`${getApiBase()}/api/v1/analyze-url`, {
           method: 'POST',
           headers,
-          body: JSON.stringify({ url }),
+          body: JSON.stringify({ url, message: text }),
         }, scanTimeout);
 
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           const httpErr = new Error(err.detail || `שגיאת שרת (${res.status})`);
           httpErr.isHttpError = true;
+          httpErr.statusCode = res.status;
           throw httpErr;
         }
         data = await res.json();
@@ -996,9 +1017,20 @@ async function startScan() {
     }
   } catch (err) {
     tip.className = 'tip-banner warn show';
-    document.getElementById('tipIcon').textContent = '🔌';
-    document.getElementById('tipText').textContent = 'לא ניתן להתחבר לשרת הסריקה';
-    document.getElementById('tipSub').textContent = `${err.message} — בדקו שהשרת פועל או לחצו ⚙️ להגדרת כתובת השרת.`;
+    if (err && err.statusCode === 401) {
+      document.getElementById('tipIcon').textContent = '🔑';
+      document.getElementById('tipText').textContent = 'נדרש מפתח גישה לשרת (X-API-Key)';
+      document.getElementById('tipSub').textContent = 'הזינו את מפתח הגישה תחת הגדרות ⚙️ (או פתחו את קישור ההגדרה המהיר) ולחצו "שמור ובדוק חיבור".';
+      document.getElementById('settingsCard').classList.add('show');
+    } else if (err && err.statusCode === 429) {
+      document.getElementById('tipIcon').textContent = '⏳';
+      document.getElementById('tipText').textContent = 'בוצעו יותר מדי בקשות ברצף';
+      document.getElementById('tipSub').textContent = 'המתינו מספר שניות ונסו שוב.';
+    } else {
+      document.getElementById('tipIcon').textContent = '🔌';
+      document.getElementById('tipText').textContent = 'לא ניתן להתחבר לשרת הסריקה';
+      document.getElementById('tipSub').textContent = `${err.message} — בדקו שהשרת פועל או לחצו ⚙️ להגדרת כתובת השרת.`;
+    }
   } finally {
     prog.classList.remove('show');
     btn.disabled = false;

@@ -73,10 +73,38 @@ const DANGEROUS_EXTENSIONS = [
 
 const SENSITIVE_HTTP_RE = /(login|signin|sign-in|pay|verify|bank|update|password|account|auth)/i;
 
+const MESSAGE_SCAM_RULES = [
+  {
+    rule: "sms_urgency",
+    re: /(ננעל|הושעה|יחסם|ייחסם|פעילות חריגה|אימות דחוף|עדכון פרטי|לחץ כאן|מיידי|תוך \d+ שעות|suspended|locked|unusual activity|verify your account|immediate action|within \d+ hours)/i,
+    severity: "medium",
+    description: "טקסט ההודעה כולל ניסוחי דחיפות או איום בחסימת חשבון.",
+  },
+  {
+    rule: "sms_delivery_scam",
+    re: /(דואר ישראל|חבילה|משלוח|מכס|תשלום סמלי|כתובת חסרה|usps|dhl|fedex|ups|parcel|redelivery|customs fee)/i,
+    severity: "medium",
+    description: "ההודעה מזכירה משלוח/חבילה ותשלום — דפוס נפוץ בהונאות SMS.",
+  },
+  {
+    rule: "sms_otp_lure",
+    re: /(קוד אימות|קוד חד פעמי|otp|passcode|pin|שלחו את הקוד|הזינו את הקוד)/i,
+    severity: "high",
+    description: "ההודעה מבקשת קוד אימות חד־פעמי — סכנה לגניבת גישה לחשבון.",
+  },
+  {
+    rule: "sms_prize_refund",
+    re: /(זכית|פרס|החזר כספי|מענק|ביטוח לאומי|רשות המסים|prize|winner|tax refund|claim your)/i,
+    severity: "medium",
+    description: "ההודעה מבטיחה זכייה, פרס או החזר כספי — פיתיון נפוץ לפישינג.",
+  },
+];
+
+const CACHE_TTL_SECONDS = 900; // 15 minutes
 const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024; // 2 MB cap to keep JSON responses fast
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
@@ -119,7 +147,38 @@ export default {
         return jsonResponse({ detail: validation.error }, 422);
       }
 
-      const result = await analyseUrl(validation.url, env);
+      const rawMessage = body && typeof body.message === "string" ? body.message.slice(0, 2000) : "";
+      const messageFlags = analyzeMessageText(rawMessage);
+      const cacheKey = buildCacheKey(validation.url, messageFlags);
+      const cache = typeof caches !== "undefined" ? caches.default : null;
+
+      if (cache && !isTrustedSelfUrl(validation.url)) {
+        try {
+          const cachedResp = await cache.match(cacheKey);
+          if (cachedResp) {
+            const cachedData = await cachedResp.json();
+            return jsonResponse({ ...cachedData, cached: true }, 200);
+          }
+        } catch {}
+      }
+
+      const result = await analyseUrl(validation.url, env, messageFlags);
+
+      if (cache && !isTrustedSelfUrl(validation.url) && result.decided_in_phase !== "local_browser_fallback") {
+        const toCache = new Response(JSON.stringify(result), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": `public, max-age=${CACHE_TTL_SECONDS}`,
+          },
+        });
+        if (ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(cache.put(cacheKey, toCache));
+        } else {
+          await cache.put(cacheKey, toCache).catch(() => {});
+        }
+      }
+
       return jsonResponse(result, 200);
     }
 
@@ -217,8 +276,31 @@ function isTrustedSelfUrl(rawUrl) {
   return false;
 }
 
+function analyzeMessageText(message) {
+  if (!message) return [];
+  const flags = [];
+  for (const item of MESSAGE_SCAM_RULES) {
+    if (item.re.test(message)) {
+      flags.push({
+        rule: item.rule,
+        description: item.description,
+        severity: item.severity,
+      });
+    }
+  }
+  return flags;
+}
+
+function buildCacheKey(normalizedUrl, messageFlags) {
+  const sig = messageFlags.map((f) => f.rule).sort().join(",");
+  return new Request(
+    `https://phishguard-cache.internal/v1?url=${encodeURIComponent(normalizedUrl)}&msg=${encodeURIComponent(sig)}`,
+    { method: "GET" }
+  );
+}
+
 // ── Main 3-phase pipeline ───────────────────────────────────────────────────
-async function analyseUrl(targetUrl, env) {
+async function analyseUrl(targetUrl, env, messageFlags = []) {
   // Fast-path: PhishGuard's own official website/app URL
   if (isTrustedSelfUrl(targetUrl)) {
     return {
@@ -253,8 +335,8 @@ async function analyseUrl(targetUrl, env) {
   const definitiveHits = threatIntel.filter((r) => r.malicious === true);
   const providersWithOpinion = threatIntel.filter((r) => r.malicious !== null && r.malicious !== undefined);
 
-  // Run URL heuristics in parallel context
-  const heuristicFlags = runUrlHeuristics(targetUrl);
+  // Run URL heuristics + SMS message indicators
+  const heuristicFlags = [...runUrlHeuristics(targetUrl), ...messageFlags];
 
   // Phase 2: Cloud Screenshot (Cloudflare Browser Rendering preferred, else URLScan screenshot)
   let screenshotBase64 = null;
